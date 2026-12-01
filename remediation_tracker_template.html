@@ -592,7 +592,7 @@ body {
         <button class="theme-pill" data-datestamp-val="on" onclick="setDateStamp(true)">On</button>
       </div>
     </div>
-    <div style="text-align:center;padding:12px 0 0;font-size:10px;color:var(--gray-mid);letter-spacing:0.03em">Remediation Tracker v<span id="versionLabel">0.93.1</span></div>
+    <div style="text-align:center;padding:12px 0 0;font-size:10px;color:var(--gray-mid);letter-spacing:0.03em">Remediation Tracker v<span id="versionLabel">0.93.2</span></div>
     <div style="text-align:center;padding:4px 0 0;font-size:10px;color:var(--gray-mid);letter-spacing:0.03em">Compatible Data Schemas: <span id="schemaLabel"></span></div>
     <div class="modal-actions" style="margin-top:16px">
       <button class="modal-btn modal-btn-primary" onclick="closeSettingsModal()">Done</button>
@@ -615,7 +615,7 @@ body {
 </div>
 
 <script>
-const TRACKER_VERSION = '0.93.1';
+const TRACKER_VERSION = '0.93.2';
 const COMPATIBLE_SCHEMA_VERSIONS = [200];
 const DATA_SCHEMA_VERSION = 200;
 
@@ -1387,28 +1387,61 @@ function updateSaveButton() {
 }
 
 // --- File save ---
+// Embedded constants are rewritten by slicing, never with String.replace(regex, string):
+// a replacement string expands $' $& $` $$, so a note or finding containing e.g. "C$'"
+// spliced page fragments into the saved file and lost PRE_FP / PRE_NOTES. The bracket walk
+// is string-aware, so "};" or "];" inside a note or detail no longer ends the match early.
+function constSpan(src, marker) {
+  var start = src.indexOf(marker);
+  if (start < 0) return null;
+  var i = start + marker.length;
+  var open = src.charAt(i);
+  var close = open === '{' ? '}' : (open === '[' ? ']' : '');
+  if (close) {
+    var depth = 0, inStr = false;
+    for (; i < src.length; i++) {
+      var c = src.charAt(i);
+      if (inStr) {
+        if (c === '\\') { i++; continue; }
+        if (c === '"') inStr = false;
+      } else if (c === '"') inStr = true;
+      else if (c === open) depth++;
+      else if (c === close) { depth--; if (depth === 0) break; }
+    }
+    if (i >= src.length) return null;
+    i++;
+  } else {
+    i = src.indexOf(';', i);
+    if (i < 0) return null;
+  }
+  if (src.charAt(i) === ';') i++;
+  return [start, i];
+}
+function setConst(src, marker, value) {
+  var span = constSpan(src, marker);
+  if (!span) return src;
+  return src.slice(0, span[0]) + marker + value + ';' + src.slice(span[1]);
+}
+// '<' escaped so a note containing a closing script tag cannot end the inline script.
+function jsonForScript(v) { return JSON.stringify(v, null, 2).replace(/</g, '\\u003c'); }
 function saveToHtml() {
   var stamp = Math.random().toString(36).substring(2, 10) + Date.now().toString(36);
   var src = '<!DOCTYPE html>\n<html>\n' + document.documentElement.innerHTML + '\n</html>';
-  var dataJson = JSON.stringify(DATA, null, 2);
-  src = src.replace(/const INITIAL_DATA = \{[\s\S]*?\};/, 'const INITIAL_DATA = ' + dataJson + ';');
+  src = setConst(src, 'const INITIAL_DATA = ', jsonForScript(DATA));
   var preIds = Object.keys(checked).filter(function(k) { return checked[k]; });
-  var preJson = JSON.stringify(preIds, null, 2);
-  src = src.replace(/const PRE_CHECKED = \[[\s\S]*?\];/, 'const PRE_CHECKED = ' + preJson + ';');
+  src = setConst(src, 'const PRE_CHECKED = ', jsonForScript(preIds));
   var fpIds = Object.keys(fpTasks).filter(function(k) { return fpTasks[k]; });
-  var fpJson = JSON.stringify(fpIds, null, 2);
-  src = src.replace(/const PRE_FP = \[[\s\S]*?\];/, 'const PRE_FP = ' + fpJson + ';');
+  src = setConst(src, 'const PRE_FP = ', jsonForScript(fpIds));
   var notesClean = {};
   Object.keys(remNotes).forEach(function(k) { if (remNotes[k]) notesClean[k] = remNotes[k]; });
-  var notesJson = JSON.stringify(notesClean, null, 2);
-  src = src.replace(/const PRE_NOTES = \{[\s\S]*?\};/, 'const PRE_NOTES = ' + notesJson + ';');
-  src = src.replace(/const FILE_STAMP = '[^']*';/, "const FILE_STAMP = '" + stamp + "';");
+  src = setConst(src, 'const PRE_NOTES = ', jsonForScript(notesClean));
+  src = setConst(src, 'const FILE_STAMP = ', "'" + stamp + "'");
   var curTheme = document.documentElement.getAttribute('data-theme') || '';
-  src = src.replace(/const SAVED_THEME = '[^']*';/, "const SAVED_THEME = '" + curTheme + "';");
-  src = src.replace(/const SAVED_DATE_STAMP = (true|false);/, 'const SAVED_DATE_STAMP = ' + dateStampSave + ';');
+  src = setConst(src, 'const SAVED_THEME = ', "'" + curTheme + "'");
+  src = setConst(src, 'const SAVED_DATE_STAMP = ', String(dateStampSave));
   var now = new Date();
   var saveDate = now.getFullYear() + '-' + ('0'+(now.getMonth()+1)).slice(-2) + '-' + ('0'+now.getDate()).slice(-2) + ' ' + ('0'+now.getHours()).slice(-2) + ':' + ('0'+now.getMinutes()).slice(-2);
-  src = src.replace(/const SAVED_DATE = '[^']*';/, "const SAVED_DATE = '" + saveDate + "';");
+  src = setConst(src, 'const SAVED_DATE = ', "'" + saveDate + "'");
   var blob = new Blob([src], { type: 'text/html' });
   var url = URL.createObjectURL(blob);
   var a = document.createElement('a');
